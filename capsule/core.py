@@ -228,7 +228,7 @@ def pack(artifact_dir: Path, out: Path, *, root: Path,
     manifest: dict[str, Any] = {
         "capsuleVersion": CAPSULE_VERSION,
         "createdAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "subject": artifact_dir.name,
+        "subject": subject or artifact_dir.name,
         "artifactDir": str(artifact_dir),
         "recipe": recipe,
         "recipeGaps": gaps,

@@ -56,6 +56,11 @@ class CapsuleTest(unittest.TestCase):
         self.assertIn("payload/result.json", names)
         self.assertIn("payload/run.log", names)   # .log 不在默认排除表，两个文件都封
 
+    def test_subject_is_honored(self) -> None:
+        C.pack(self.art, self.base / "subject.capsule", root=self.base,
+               subject="自定义主题名", recipe=C.make_recipe(["echo", "x"], cwd="."))
+        self.assertEqual(C.info(self.base / "subject.capsule")["subject"], "自定义主题名")
+
     def test_tampered_payload_detected(self) -> None:
         C.pack(self.art, self.capsule, root=ROOT, recipe=make_recipe())
         with zipfile.ZipFile(self.capsule, "a") as z:
