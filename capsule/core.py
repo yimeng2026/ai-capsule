@@ -37,6 +37,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from . import environment as E
+
 CAPSULE_VERSION = "1.0"
 MANIFEST = "manifest.json"
 README = "README.txt"
@@ -168,7 +170,10 @@ def pack(artifact_dir: Path, out: Path, *, root: Path,
          signature: Sequence[str] | None = None,
          exclude: Sequence[str] = DEFAULT_EXCLUDE,
          anchor_globs: Sequence[str] = (),
-         with_source: bool = True, with_artifacts: bool = False) -> Path:
+         with_source: bool = True, with_artifacts: bool = False,
+         environment: dict[str, Any] | None = None,
+         dep_files: Sequence[str] = (),
+         param_globs: Sequence[str] = ()) -> Path:
     """封存产物目录。
 
     ``signature`` 是重放后必须逐字节一致的文件 glob；不给则用全部封存文件。
@@ -200,10 +205,19 @@ def pack(artifact_dir: Path, out: Path, *, root: Path,
         entries.append({"path": "payload/" + rel, "origin": rel,
                         "sha256": sha256_file(p), "bytes": p.stat().st_size})
 
+    # 生成参数（页面开本、导出 DPI 等）单独登记：它们决定产物长什么样，
+    # 必须随胶囊走，且自动进签名——否则半年后拿仓库里改过的配置重放就不算复现。
+    param_origins = sorted({e["origin"] for e in entries
+                            if _glob_match(e["origin"], tuple(param_globs))})
+
     # 签名文件：显式指定，否则默认所有封存文件。重放时只对这些文件逐字节比对，
     # 其余（日志、缓存）允许变化——否则一次无关紧要的日志刷新就会让复现失败。
-    signature_files = ([e["path"] for e in entries if _glob_match(e["origin"], sig_patterns)]
-                       if sig_patterns else [e["path"] for e in entries])
+    if sig_patterns:
+        signature_files = [e["path"] for e in entries
+                           if _glob_match(e["origin"], sig_patterns)
+                           or e["origin"] in param_origins]
+    else:
+        signature_files = [e["path"] for e in entries]
 
     gaps = recipe_gaps(recipe, set(signature_files) | {e["path"] for e in entries})
     anchors = compute_anchors(root, anchor_globs)
@@ -221,6 +235,9 @@ def pack(artifact_dir: Path, out: Path, *, root: Path,
         "warnings": warnings,
         "anchors": anchors,
         "anchorGlobs": list(anchor_globs),
+        "parameters": param_origins,
+        "environment": environment if environment is not None else E.capture_environment(
+            root, dep_files=dep_files),
         "signature": signature_files,
         "summary": {"files": len(entries), "bytes": sum(e["bytes"] for e in entries)},
         "files": entries,
@@ -263,6 +280,12 @@ def _readme(m: dict[str, Any]) -> str:
         "",
         "锚点：commit " + (m["anchors"]["gitCommit"][:12] or "未知"),
     ]
+    env = m.get("environment")
+    if env:
+        lines.append("环境：" + env["python"]["version"] + " / " + env["platform"]["system"]
+                     + " / " + env["platform"]["machine"])
+    if m.get("parameters"):
+        lines.append("参数：" + ", ".join(m["parameters"]))
     if gaps:
         lines += ["", "注意：配方不完整，无法确定性重放：", *[f"  - {g}" for g in gaps]]
     else:
@@ -273,15 +296,24 @@ def _readme(m: dict[str, Any]) -> str:
 def info(capsule: Path) -> dict[str, Any]:
     with zipfile.ZipFile(capsule) as z:
         m = json.loads(z.read(MANIFEST))
+    env = m.get("environment")
     return {"subject": m["subject"], "version": m["capsuleVersion"],
             "createdAt": m["createdAt"], "recipe": m["recipe"],
-            "gaps": m["recipeGaps"], "anchors": m["anchors"],
+            "gaps": m["recipeGaps"], "warnings": m.get("warnings", []),
+            "anchors": m["anchors"],
+            "environment": ({"python": env["python"]["version"],
+                             "platform": env["platform"],
+                             "declaredDependencyFiles": env.get("declaredDependencyFiles", []),
+                             "installedCount": len(env.get("installedPackages", {}))}
+                            if env else None),
+            "parameters": m.get("parameters", []),
             "signature": m.get("signature", []),
             "summary": m["summary"], "hasSource": "source.zip" in z.namelist()}
 
 
 def verify(capsule: Path, *, root: Path | None = None,
-           check_anchors: bool = False) -> dict[str, Any]:
+           check_anchors: bool = False, check_environment: bool = False,
+           dep_files: Sequence[str] = ()) -> dict[str, Any]:
     """结构完整 + 逐文件哈希 + 可选判据漂移。"""
     capsule = Path(capsule)
     if not capsule.is_file() or not zipfile.is_zipfile(capsule):
@@ -314,9 +346,23 @@ def verify(capsule: Path, *, root: Path | None = None,
         for key in ("gitCommit", "anchorFilesSha256"):
             if m["anchors"].get(key) and now.get(key) and m["anchors"][key] != now[key]:
                 drift.append(key)
-    return {"ok": not missing and not mismatch and not drift,
+
+    # 环境漂移：关键差异（Python 版本/依赖版本）算失败，其余入 notes 供参考。
+    env_drift: list[str] = []
+    env_notes: list[str] = []
+    if check_environment:
+        base_env = m.get("environment")
+        if base_env:
+            now_env = E.capture_environment(Path(root) if root else None, dep_files=dep_files)
+            cmp = E.compare_environment(base_env, now_env)
+            env_drift, env_notes = cmp["drift"], cmp["notes"]
+        else:
+            env_notes = ["胶囊内没有环境快照（旧版胶囊），无法比对环境"]
+
+    return {"ok": not missing and not mismatch and not drift and not env_drift,
             "checked": checked, "missing": missing, "mismatch": mismatch,
-            "anchorDrift": drift, "gaps": m["recipeGaps"], "subject": m["subject"]}
+            "anchorDrift": drift, "envDrift": env_drift, "envNotes": env_notes,
+            "gaps": m["recipeGaps"], "subject": m["subject"]}
 
 
 def replay(capsule: Path, work_dir: Path, *, root: Path | None = None) -> dict[str, Any]:
@@ -338,9 +384,20 @@ def replay(capsule: Path, work_dir: Path, *, root: Path | None = None) -> dict[s
     else:
         repo = Path(root).resolve() if root else Path.cwd().resolve()
 
-    argv = list(m["recipe"]["argv"])
+    args = list(m["recipe"]["argv"])
     out_dir = (work_dir / "replay-out").resolve()
-    argv = [a.replace("{{OUT}}", str(out_dir)) for a in argv]
+
+    # 参数还原：封存时声明的生成参数先落回输出目录，生成器再跑。
+    # 这样 --config {{OUT}}/params.json 这类配方在换机器后仍读得到当时的配置。
+    params = m.get("parameters", [])
+    for rel in params:
+        src = work_dir / "payload" / rel
+        dst = out_dir / rel
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+
+    argv = [a.replace("{{OUT}}", str(out_dir)) for a in args]
     try:
         r = subprocess.run(argv, cwd=repo, capture_output=True, text=True, timeout=900)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -364,4 +421,14 @@ def replay(capsule: Path, work_dir: Path, *, root: Path | None = None) -> dict[s
     report["signatureChecked"] = len(m.get("signature", []))
     report["mismatches"] = mismatches
     report["ok"] = not mismatches
+
+    # 环境差异如实报告，但不改变 ok：签名比对才是复现成功的判据。
+    base_env = m.get("environment")
+    if base_env:
+        env = E.compare_environment(base_env, E.capture_environment(root))
+        report["environment"] = env
+        if env["drift"]:
+            report.setdefault("warnings", []).extend(env["drift"])
+    if params:
+        report["parametersRestored"] = params
     return report

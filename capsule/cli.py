@@ -35,7 +35,9 @@ def cmd_pack(a: argparse.Namespace) -> int:
                  signature=tuple(a.signature) if a.signature else (),
                  anchor_globs=tuple(a.anchor) if a.anchor else (),
                  exclude=tuple(a.exclude) if a.exclude else C.DEFAULT_EXCLUDE,
-                 with_source=not a.no_source)
+                 with_source=not a.no_source,
+                 dep_files=tuple(a.dep_file) if a.dep_file else (),
+                 param_globs=tuple(a.param) if a.param else ())
     i = C.info(out)
     print(json.dumps({"capsule": str(out), "sizeMB": round(out.stat().st_size / 1e6, 2),
                       "files": i["summary"]["files"],
@@ -47,7 +49,8 @@ def cmd_pack(a: argparse.Namespace) -> int:
 
 def cmd_verify(a: argparse.Namespace) -> int:
     r = C.verify(Path(a.capsule), root=Path(a.root).resolve() if a.root else None,
-                 check_anchors=a.anchors)
+                 check_anchors=a.anchors, check_environment=a.env,
+                 dep_files=tuple(a.dep_file) if a.dep_file else ())
     print(json.dumps(r, ensure_ascii=False, indent=1))
     return 0 if r["ok"] else 1
 
@@ -87,6 +90,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="判据锚点文件 glob，可多次（相对 --root）")
     p.add_argument("--exclude", action="append", default=[],
                    help="排除 glob，可多次（覆盖默认排除表）")
+    p.add_argument("--param", action="append", default=[],
+                   help="生成参数文件 glob（相对产物目录），可多次；自动进签名，重放时还原")
+    p.add_argument("--dep-file", action="append", default=[],
+                   help="依赖声明文件（相对 --root），可多次；默认自动探测 requirements 等")
     p.add_argument("--no-source", action="store_true")
     p.set_defaults(fn=cmd_pack)
 
@@ -94,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("capsule")
     v.add_argument("--root", default="")
     v.add_argument("--anchors", action="store_true", help="同时查判据锚点是否漂移")
+    v.add_argument("--env", action="store_true", help="同时查运行环境是否漂移")
+    v.add_argument("--dep-file", action="append", default=[],
+                   help="依赖声明文件（相对 --root），可多次")
     v.set_defaults(fn=cmd_verify)
 
     i = sub.add_parser("info", help="读 manifest 摘要")
