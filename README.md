@@ -135,3 +135,16 @@ python -m unittest discover -s tests -v    # 23 项，零外部依赖
   规格改一行，SDK/测试/文档同步重编，并对每个版本留下可复现胶囊。
 
 MIT License.
+
+## 🔗 关联项目（千界花园）
+
+| 项目 | 关系 |
+|---|---|
+| [garden-benchmark](https://github.com/yimeng2026/garden-benchmark) | 可审计基准集 |
+| [PFE](https://github.com/yimeng2026/PFE) | 精密拟合工程 |
+
+**完整目录**：[garden-index](https://github.com/yimeng2026/garden-index)
+
+---
+
+**跨线连接层**：[映射表](https://github.com/yimeng2026/garden-crosswalk) · [领域模板](https://github.com/yimeng2026/garden-templates) · [端到端演示](https://github.com/yimeng2026/garden-demo) · [总索引](https://github.com/yimeng2026/garden-index)
